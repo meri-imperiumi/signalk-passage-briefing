@@ -32,13 +32,11 @@
     "hours": {
       "00": [
         "https://alerts.metservice.com/mobile/swPacificCharts/analysis/latest",
-        "https://tgftp.nws.noaa.gov/fax/PPBA88.TIF",
-        "http://www.bom.gov.au/difacs/IDX0032.gif"
+        "https://reg.bom.gov.au/difacs/IDX0032.gif"
       ],
       "12": [
         "https://alerts.metservice.com/mobile/swPacificCharts/analysis/latest",
-        "https://tgftp.nws.noaa.gov/fax/PPBA89.TIF",
-        "https://tgftp.nws.noaa.gov/fax/PPBA88.TIF"
+        "https://reg.bom.gov.au/difacs/IDX0532.gif"
       ]
     }
   }

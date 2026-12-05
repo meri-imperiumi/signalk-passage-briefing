@@ -18,6 +18,7 @@ const {
   chartUrlForZone,
   chartsForZones,
   loadSynoptic,
+  saveIndex,
   loadSynopticFailure,
   loadSynopticMap,
   refreshSynoptics,
@@ -63,14 +64,24 @@ describe("chart URL selection", () => {
     assert.equal(at.validHour, "12");
   });
 
-  test("zone 14 ladder: MetService first, NOAA then BoM fallbacks", () => {
+  test("zone 14 ladder: MetService first, BoM difacs fallback", () => {
     const at = chartUrlForZone(map, 14, new Date("2026-09-27T12:00:00Z"));
     assert.equal(at.validHour, "12");
     assert.deepEqual(
       at.urls.map((u) => new URL(u).host),
-      ["alerts.metservice.com", "tgftp.nws.noaa.gov", "tgftp.nws.noaa.gov"],
+      ["alerts.metservice.com", "reg.bom.gov.au"],
     );
-    assert.match(at.urls[1], /PPBA89\.TIF$/);
+    assert.match(at.urls[1], /IDX0532\.gif$/);
+    // The 00Z ladder falls back to the 00Z BoM analysis, and the stale
+    // tgftp PPBA88/89 relics (byte-identical to the Eastern Pacific
+    // PPBA11 chart) stay out of every ladder
+    const before = chartUrlForZone(map, 14, new Date("2026-09-27T11:00:00Z"));
+    assert.match(before.urls[1], /IDX0032\.gif$/);
+    for (const pick of [at, before]) {
+      for (const url of pick.urls) {
+        assert.doesNotMatch(url, /PPBA(88|89)\.TIF$/);
+      }
+    }
   });
 
   test("static filenames skip the hour logic", () => {
@@ -149,6 +160,37 @@ describe("conversion and cache", () => {
       fetchImpl,
     });
     assert.deepEqual(second.skipped, [11]);
+    assert.equal(fetches, 1);
+  });
+
+  test("a cached chart from a retired candidate refetches", async () => {
+    const dir = dataDir();
+    let fetches = 0;
+    const fetchImpl = async () => {
+      fetches++;
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => fixtureTif(16, 8),
+      };
+    };
+    // Pre-seed a cache entry fetched from a mirror that has since left
+    // the ladder (the retired PPBA88 relic scenario)
+    await saveIndex(dir, {
+      11: {
+        url: "https://tgftp.nws.noaa.gov/fax/PJAA99.TIF",
+        fetchedFrom: "https://tgftp.nws.noaa.gov/fax/RETIRED.TIF",
+        validHour: "static",
+        file: "synoptic-11.png",
+        format: "png",
+      },
+    });
+    const result = await refreshSynoptics({
+      dataDir: dir,
+      zones: [11],
+      fetchImpl,
+    });
+    assert.deepEqual(result.fetched, [11]);
     assert.equal(fetches, 1);
   });
 

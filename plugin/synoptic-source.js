@@ -125,7 +125,10 @@ async function refreshSynoptics({
     const sameChart =
       cached &&
       cached.url === pick.urls[0] &&
-      cached.validHour === pick.validHour;
+      cached.validHour === pick.validHour &&
+      // A chart fetched from a candidate that has since left the ladder
+      // (a retired mirror) is not current even at the same primary URL
+      pick.urls.includes(cached.fetchedFrom ?? pick.urls[0]);
     if (sameChart) {
       skipped.push(pick.zone);
       // The zone's chart is current: a stale failure note from an
@@ -234,4 +237,5 @@ module.exports = {
   refreshSynoptics,
   loadSynoptic,
   loadSynopticFailure,
+  saveIndex,
 };

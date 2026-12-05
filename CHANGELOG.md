@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- The zone 14 (South Pacific / New Zealand) synoptic chart's fallback ladder served the wrong ocean: the NOAA tgftp products `PPBA88/PPBA89.TIF` turned out to be relics — `PPBA88` is byte-identical to `PPBA11`, the Eastern Pacific / US West Coast surface analysis — so any cycle where MetService's chart fetch failed cached the North Pacific picture over Whangarei. NOAA no longer carries a South Pacific analysis on tgftp at all (the international chart table lists the BoM products only), and the `www.bom.gov.au/difacs/` web host now answers the automated fetch with an anti-bot page. The fallbacks repoint to the same difacs product on BoM's legacy alias `reg.bom.gov.au` (`IDX0032.gif` for 00Z, `IDX0532.gif` for 1200Z), both verified live; MetService remains the primary. The synoptic cache check now also refuses a cached chart that was fetched from a candidate that has since left the ladder, so the already-cached wrong-region chart refreshes on the next cycle instead of riding until the next 00Z/12Z boundary.
+
 ## [0.16.2] - 2026-11-08
 
 ### Added
