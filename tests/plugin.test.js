@@ -22,6 +22,7 @@ function createMockApp() {
   const deltaHandlers = [];
   const putHandlers = {};
   const publishedDeltas = [];
+  const defaultMetadata = [];
   const resourceProviders = [];
   const mounts = [];
   const routes = [];
@@ -42,6 +43,10 @@ function createMockApp() {
       },
     },
     handleMessage: (_source, delta) => publishedDeltas.push(delta),
+    setDefaultMetadata: (path, value) => {
+      defaultMetadata.push({ path, value });
+      return Promise.resolve(true);
+    },
     registerResourceProvider: (provider) => resourceProviders.push(provider),
     registerPutHandler: (context, path, handler) => {
       putHandlers[path] = { context, handler };
@@ -63,6 +68,7 @@ function createMockApp() {
     getRoutes: () => routes,
     getPutHandlers: () => putHandlers,
     getPublishedDeltas: () => publishedDeltas,
+    getDefaultMetadata: () => defaultMetadata,
     getResourceProviders: () => resourceProviders,
     getMounts: () => mounts,
   };
@@ -92,6 +98,58 @@ describe("plugin", () => {
     plugin.start({});
     assert.ok(existsSync(join(app.dataDir, "passage-outlook.sqlite")));
     plugin.stop();
+  });
+
+  test("declares staleness contracts for the briefing paths at start (issue #5)", () => {
+    const app = createMockApp();
+    const plugin = pluginFactory(app);
+    plugin.start({});
+    plugin.stop();
+
+    // The value delta publishing the contracts rides start() before
+    // the first tile value: the tick republish interval equals the
+    // server's 60 s default timeout, so enforcement must know the
+    // contracts before it ever sees the paths go quiet
+    const metaDelta = app
+      .getPublishedDeltas()
+      .find((d) => d.updates[0].meta?.length);
+    assert.ok(metaDelta, "meta delta published");
+    assert.equal(metaDelta.context, "vessels.self");
+    const contracts = Object.fromEntries(
+      metaDelta.updates[0].meta.map((m) => [m.path, m.value]),
+    );
+    for (const path of [
+      "navigation.briefing.generatedAt",
+      "navigation.briefing.route",
+      "navigation.briefing.hasNew",
+      "navigation.briefing.acknowledgedAt",
+      "navigation.briefing.comfort",
+      "navigation.briefing.stale",
+    ]) {
+      assert.deepEqual(
+        contracts[path],
+        { updateContract: "event" },
+        `${path} is event-driven`,
+      );
+    }
+    assert.deepEqual(contracts["navigation.briefing.ageHours"], {
+      updateContract: "periodic",
+      timeout: 180,
+    });
+
+    // Persisted defaults put the contracts in force before the first
+    // delta and across restarts on servers with stale detection
+    const persisted = app.getDefaultMetadata();
+    assert.equal(persisted.length, 7);
+    assert.deepEqual(
+      persisted.filter((m) => m.path === "navigation.briefing.ageHours"),
+      [
+        {
+          path: "navigation.briefing.ageHours",
+          value: contracts["navigation.briefing.ageHours"],
+        },
+      ],
+    );
   });
 
   test("subscribes to the state machine, active-route and energy paths", () => {
@@ -2399,8 +2457,10 @@ describe("plugin", () => {
     const briefValues = () =>
       app
         .getPublishedDeltas()
+        // The staleness-contract meta delta (issue #5) carries no
+        // values: keep the filter to the value publications
         .filter((d) =>
-          d.updates[0].values.some((v) =>
+          d.updates[0].values?.some((v) =>
             v.path.startsWith("navigation.briefing."),
           ),
         )

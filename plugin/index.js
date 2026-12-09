@@ -156,6 +156,25 @@ const BRIEF_ACK_PATH = "navigation.briefing.acknowledgedAt";
 const BRIEF_COMFORT_PATH = "navigation.briefing.comfort";
 const BRIEF_STALE_PATH = "navigation.briefing.stale";
 const BRIEF_AGE_HOURS_PATH = "navigation.briefing.ageHours";
+/** Staleness contracts for the tile paths (issue #5): every value
+ * except ageHours changes only with a new compile or an
+ * acknowledgement, so under "Enforce Data Timeouts" they must be
+ * declared event-driven — the cron tick republishes exactly at the
+ * server's 60 s default timeout, and any late tick would otherwise
+ * null the values out with state.timedOut. ageHours drifts with the
+ * clock and keeps a periodic contract with a three-tick timeout. */
+const BRIEF_META_CONTRACTS = [
+  { path: BRIEF_GENERATED_AT_PATH, value: { updateContract: "event" } },
+  { path: BRIEF_ROUTE_PATH, value: { updateContract: "event" } },
+  { path: BRIEF_HAS_NEW_PATH, value: { updateContract: "event" } },
+  { path: BRIEF_ACK_PATH, value: { updateContract: "event" } },
+  { path: BRIEF_COMFORT_PATH, value: { updateContract: "event" } },
+  { path: BRIEF_STALE_PATH, value: { updateContract: "event" } },
+  {
+    path: BRIEF_AGE_HOURS_PATH,
+    value: { updateContract: "periodic", timeout: 180 },
+  },
+];
 /** A route briefing is overdue when the next daily edition misses
  * this line (work doc #13); here mode keeps its 3h TTL. */
 const ROUTE_TTL_MS = 26 * 60 * 60 * 1000;
@@ -2722,6 +2741,24 @@ module.exports = (app) => {
     }
   }
 
+  /**
+   * Declares the staleness contracts for the briefing paths (issue
+   * #5): the tile values ride the cron tick, exactly at the server's
+   * default timeout, so under "Enforce Data Timeouts" any late tick
+   * nulls them out with state.timedOut. Event-driven paths hold
+   * their last value until the next compile or acknowledgement;
+   * servers predating stale detection ignore the meta fields.
+   */
+  function publishBriefMetaContracts() {
+    if (typeof app.handleMessage !== "function") {
+      return;
+    }
+    app.handleMessage(PLUGIN_ID, {
+      context: "vessels.self",
+      updates: [{ meta: BRIEF_META_CONTRACTS }],
+    });
+  }
+
   function publishBriefMeta() {
     if (typeof app.handleMessage !== "function") {
       return;
@@ -3859,6 +3896,25 @@ module.exports = (app) => {
           },
         );
       }
+      // Staleness contracts (issue #5): the tile paths are
+      // republished every tick, exactly at the server's default
+      // timeout, so declare them event-driven (ageHours periodic with
+      // a three-tick timeout) before the first value delta flies.
+      // setDefaultMetadata persists the defaults server-side so they
+      // are already in force when enforcement wakes up; older servers
+      // without the method still get the delta below.
+      if (typeof app.setDefaultMetadata === "function") {
+        for (const { path, value } of BRIEF_META_CONTRACTS) {
+          app
+            .setDefaultMetadata(path, value)
+            .catch((error) =>
+              app.debug?.(
+                `Default metadata for ${path} failed: ${error.message}`,
+              ),
+            );
+        }
+      }
+      publishBriefMetaContracts();
       // Seed the tile from the cache after a restart
       seedBriefMeta().catch(() => {});
 
