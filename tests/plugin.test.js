@@ -1822,7 +1822,7 @@ describe("plugin", () => {
         ukhoRequests.push(u);
         return { ok: true, text: async () => UKHO_JSON };
       }
-      if (u.includes("weather.gmdss.org")) {
+      if (u.includes("wwmiws.wmo.int")) {
         throw new Error("portal down");
       }
       return openMeteoFetch(url);
@@ -1918,7 +1918,7 @@ describe("plugin", () => {
       if (u.includes("msi.admiralty.co.uk")) {
         return { ok: true, text: async () => RNW_HTML };
       }
-      if (u.includes("weather.gmdss.org")) {
+      if (u.includes("wwmiws.wmo.int")) {
         throw new Error("portal down");
       }
       return openMeteoFetch(url);
@@ -3402,7 +3402,7 @@ test("serve-time bulletin re-filter: cached payload blocks recompute", async () 
     if (u.includes("tgftp.nws.noaa.gov")) {
       return { ok: true, text: async () => TGFTP_TEXT };
     }
-    if (u.includes("weather.gmdss.org") || u.includes("msi.admiralty.co.uk")) {
+    if (u.includes("wwmiws.wmo.int") || u.includes("msi.admiralty.co.uk")) {
       throw new Error("down");
     }
     return openMeteoFetch(url);

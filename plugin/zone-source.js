@@ -16,9 +16,7 @@
  * 1. NOAA TGFTP raw text when the zone's station is configured
  *    (`https://tgftp.nws.noaa.gov/data/raw/fq/fqps01.nffn..txt`) —
  *    tiny plain WMO text, the fast path.
- * 2. WMO GMDSS portal (`https://weather.gmdss.org/XIV.html`) —
- *    global METAREA coverage; the `<pre>` block feeds the cruft
- *    cutter.
+ * 2. WMO WWMIWS METAREA index and its plain-text bulletin downloads.
  * 3. UKHO Admiralty Radio Navigational Warnings for NAVAREA I (the
  *    zone the UKHO coordinates; page HTML parsed into the structured
  *    warning shape — the old MSI JSON API is gone). Other zones skip
@@ -160,7 +158,7 @@ function romanNumeral(n) {
  * @returns {string}
  */
 function gmdssBulletinUrl(zone) {
-  return `https://weather.gmdss.org/${romanNumeral(zone)}.html`;
+  return `https://wwmiws.wmo.int/index.php/metareas/display/${zone}`;
 }
 
 /**
@@ -277,14 +275,52 @@ function parseRnwHtml(html) {
  * NOAA TGFTP raw-text URL for a WMO id + station pair (e.g.
  * `fqps01` / `NFFN` → `.../raw/fq/fqps01.nffn..txt`).
  *
- * @param {string} wmoId - Lowercase WMO header id (e.g. "fqps01")
+ * @param {string} header - Lowercase WMO header id (e.g. "fqps01")
  * @param {string} station - Station CCCC (e.g. "NFFN")
  * @returns {string}
  */
 function tgftpUrl(header, station) {
-  return `https://tgftp.nws.noaa.gov/data/raw/${header
-    .slice(0, 2)
-    .toLowerCase()}/${header.toLowerCase()}.${station.toLowerCase()}..txt`;
+  const pair = `${header}.${station}`.toLowerCase();
+  const product =
+    { "fznt01.kwbc": "hsf.at1", "fznt02.knhc": "hsf.at2" }[pair] ?? "";
+  return `https://tgftp.nws.noaa.gov/data/raw/${pair.slice(0, 2)}/${pair}.${product}.txt`;
+}
+
+/**
+ * WWMIWS links to timestamped text files. Keep the stable zone URL as
+ * the cache key so new issues replace old ones. Only follow bulletin
+ * downloads on the WMO host, never arbitrary links from the index.
+ */
+async function fetchPortalText(url, options) {
+  const { text } = await resolveBulletinSource(url, options);
+  const links = new Set();
+  for (const match of text.matchAll(
+    /\bhref\s*=\s*["'](https:\/\/wwmiws\.wmo\.int\/index\.php\/metareas\/display\/bulletin_download\/[A-Z0-9_]+\/\d+)["']/gi,
+  )) {
+    links.add(match[1]);
+  }
+  if (!links.size) {
+    const inline = extractGmdssPre(text);
+    if (inline) return inline;
+    throw new Error("No bulletin links on WWMIWS METAREA page");
+  }
+  const downloads = [...links];
+  const bodies = [];
+  // Bound simultaneous requests on low-bandwidth connections. A failed
+  // download must not replace the previous complete zone with a partial one.
+  for (let i = 0; i < downloads.length; i += 3) {
+    const batch = await Promise.all(
+      downloads.slice(i, i + 3).map(async (link) => {
+        const { text: body } = await resolveBulletinSource(link, options);
+        if (!body.trim() || /^\s*</.test(body)) {
+          throw new Error("Expected a plain-text WWMIWS bulletin");
+        }
+        return body.trim();
+      }),
+    );
+    bodies.push(...batch);
+  }
+  return bodies.join("\n\n");
 }
 
 /**
@@ -362,7 +398,7 @@ async function fetchZoneBulletins({
     }
     const url = gmdssBulletinUrl(zone);
     try {
-      const { text } = await resolveBulletinSource(url, {
+      const text = await fetchPortalText(url, {
         fetchImpl,
         timeoutMs,
       });
