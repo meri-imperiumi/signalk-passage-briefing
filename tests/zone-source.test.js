@@ -104,7 +104,10 @@ test("roman numerals and URL construction", () => {
   assert.equal(romanNumeral(10), "X");
   assert.equal(romanNumeral(4), "IV");
   assert.equal(romanNumeral(21), "XXI");
-  assert.equal(gmdssBulletinUrl(14), "https://weather.gmdss.org/XIV.html");
+  assert.equal(
+    gmdssBulletinUrl(14),
+    "https://wwmiws.wmo.int/index.php/metareas/display/14",
+  );
   // The UKHO coordinates NAVAREA I only: zone 1 reads the RNW page,
   // other zones have no UKHO source at all (the old per-area JSON
   // API is gone and XIV 404s forever)
@@ -200,7 +203,7 @@ test("fetch ladder: one station failing does not take the zone down", async () =
           text: async () => "FQPS01 NFFN\nGALE WARNING\nNNNN",
         };
       },
-      "weather.gmdss.org": () => {
+      "wwmiws.wmo.int": () => {
         throw new Error("portal must not run when a station answered");
       },
     }),
@@ -219,7 +222,7 @@ test("fetch ladder: portal runs when no configured station answered", async () =
     ],
     fetchImpl: mockFetch({
       "tgftp.nws.noaa.gov": new Error("connection refused"),
-      "weather.gmdss.org": () => ({
+      "wwmiws.wmo.int": () => ({
         ok: true,
         text: async () =>
           "<html><pre>MARINE WEATHER BULLETIN FOR SUBTROPIC</pre></html>",
@@ -228,7 +231,7 @@ test("fetch ladder: portal runs when no configured station answered", async () =
     onFailure: (zone, url, error) => failures.push({ zone, url, error }),
   });
   assert.equal(entries.length, 1);
-  assert.match(entries[0].url, /gmdss/);
+  assert.match(entries[0].url, /wwmiws/);
   // The whole ladder answered: no failure recorded
   assert.equal(failures.length, 0);
 });
@@ -249,7 +252,7 @@ test("fetch ladder: TGFTP preferred when configured, portal fallback", async () 
     tgftpStations: [{ zone: 14, header: "fqps01", station: "NFFN" }],
     fetchImpl: mockFetch({
       "tgftp.nws.noaa.gov": tgftpResponse,
-      "weather.gmdss.org": (url) => {
+      "wwmiws.wmo.int": (url) => {
         calls.push(`gmdss:${url}`);
         throw new Error("should not be called");
       },
@@ -274,7 +277,7 @@ test("fetch ladder: TGFTP preferred when configured, portal fallback", async () 
     tgftpStations: [{ zone: 14, header: "fqps01", station: "NFFN" }],
     fetchImpl: mockFetch({
       "tgftp.nws.noaa.gov": new Error("connection refused"),
-      "weather.gmdss.org": (url) => {
+      "wwmiws.wmo.int": (url) => {
         calls.push(`gmdss:${url}`);
         return {
           ok: true,
@@ -297,7 +300,7 @@ test("fetch ladder: only resolved zones are fetched", async () => {
   await fetchZoneBulletins({
     zones: [10, 14],
     fetchImpl: mockFetch({
-      "weather.gmdss.org": (url) => {
+      "wwmiws.wmo.int": (url) => {
         fetched.push(String(url));
         return {
           ok: true,
@@ -308,8 +311,8 @@ test("fetch ladder: only resolved zones are fetched", async () => {
   });
   // XIV and X fetched; the other nineteen zones untouched
   assert.equal(fetched.length, 2);
-  assert.ok(fetched.some((u) => u.includes("XIV.html")));
-  assert.ok(fetched.some((u) => u.includes("X.html")));
+  assert.ok(fetched.some((u) => u.endsWith("/display/14")));
+  assert.ok(fetched.some((u) => u.endsWith("/display/10")));
 });
 
 // --- UKHO Radio Navigational Warnings page --------------------------------
@@ -353,4 +356,94 @@ test("parseRnwHtml extracts reference, DTG and full text from the live page shap
   // Chrome without warning sections parses to nothing
   assert.deepEqual(parseRnwHtml("<html><body>cookie banner</body></html>"), []);
   assert.deepEqual(parseRnwHtml(""), []);
+});
+
+test("TGFTP uses the NOAA product suffix for both Atlantic forecasts", () => {
+  assert.equal(
+    tgftpUrl("FZNT02", "knhc"),
+    "https://tgftp.nws.noaa.gov/data/raw/fz/fznt02.knhc.hsf.at2.txt",
+  );
+  assert.equal(
+    tgftpUrl("fznt01", "KWBC"),
+    "https://tgftp.nws.noaa.gov/data/raw/fz/fznt01.kwbc.hsf.at1.txt",
+  );
+  assert.equal(
+    tgftpUrl("FZNT02", "TEST"),
+    "https://tgftp.nws.noaa.gov/data/raw/fz/fznt02.test..txt",
+  );
+});
+
+test("WWMIWS fetches the bulletin text, not the index or unrelated links", async () => {
+  const index = "https://wwmiws.wmo.int/index.php/metareas/display/4";
+  const download =
+    "https://wwmiws.wmo.int/index.php/metareas/display/bulletin_download/FZNT02_KNHC/20261228220217511754";
+  const requests = [];
+  const entries = await fetchZoneBulletins({
+    zones: [4],
+    fetchImpl: async (url) => {
+      requests.push(url);
+      const html = `<a href="${download}"></a>`;
+      return {
+        ok: true,
+        text: async () =>
+          url === index
+            ? html + html + html.replace("wwmiws.wmo.int", "example.org")
+            : "FZNT02 KNHC 281919\nHSFAT2\nCARIBBEAN SEA",
+      };
+    },
+  });
+  assert.deepEqual(requests, [index, download]);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].zone, 4);
+  assert.equal(entries[0].url, index);
+  assert.match(entries[0].text, /HSFAT2/);
+  assert.doesNotMatch(entries[0].text, /href/);
+});
+
+test("an empty portal index must not refresh a cached forecast", async () => {
+  const failures = [];
+  const entries = await fetchZoneBulletins({
+    zones: [4],
+    fetchImpl: async () => ({
+      ok: true,
+      text: async () => "<html>not available</html>",
+    }),
+    onFailure: (zone) => failures.push(zone),
+  });
+  assert.deepEqual(entries, []);
+  assert.deepEqual(failures, [4]);
+});
+
+test("WWMIWS keeps all products under one stable zone key and rejects partial updates", async () => {
+  const index = gmdssBulletinUrl(4);
+  const base =
+    "https://wwmiws.wmo.int/index.php/metareas/display/bulletin_download";
+  const urls = [
+    `${base}/FZNT01_KWBC/20261228220217511754`,
+    `${base}/FZNT02_KNHC/20261228220000000000`,
+  ];
+  const responses = new Map([
+    [index, urls.map((url) => `<a href="${url}"></a>`).join("")],
+    [urls[0], "FZNT01 KWBC 282200\nHSFAT1"],
+    [urls[1], "FZNT02 KNHC 281919\nHSFAT2"],
+  ]);
+  const failures = [];
+  const run = () =>
+    fetchZoneBulletins({
+      zones: [4],
+      fetchImpl: async (url) => ({
+        ok: true,
+        text: async () => responses.get(url),
+      }),
+      onFailure: (zone) => failures.push(zone),
+    });
+  const result = await run();
+  assert.equal(result.length, 1);
+  assert.equal(
+    result[0].text,
+    [responses.get(urls[0]), responses.get(urls[1])].join("\n\n"),
+  );
+  responses.set(urls[1], "<html>Service unavailable</html>");
+  assert.deepEqual(await run(), []);
+  assert.deepEqual(failures, [4]);
 });
